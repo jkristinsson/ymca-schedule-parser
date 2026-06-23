@@ -1,0 +1,10 @@
+PyMuPDF>=1.24
+requests>=2.31
+beautifulsoup4>=4.12
+
+# Only needed if you set up Google Drive upload:
+google-api-python-client>=2.100
+google-auth>=2.23
+
+# Only needed if you wire up calendar conflict-checking via an .ics feed:
+icalendar>=5.0
