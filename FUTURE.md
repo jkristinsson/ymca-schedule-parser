@@ -6,13 +6,32 @@
 **Problem:** Claude on iOS can access Google Drive but cannot read `.json`
 files — it sees the file but cannot parse its contents.  
 **Solution:** Add a second upload step in `fetch_and_parse.py` that writes the
-parsed lane data into a Google Sheet (one row per 15-minute slot). Claude iOS
-can read Sheets natively via the Drive connector.  
-**Notes:**
+parsed lane data into a Google Sheet. Claude iOS can read Sheets natively via
+the Drive connector.
+
+**Sheet layout (matrix/pivot style):**
+- The Sheet lives in the same Drive folder as `lane_schedule.json`.
+- **Row 1** (header): column A=Date, then one column per 15-minute timeslot
+  containing the slot's **start time** (e.g. 6:00, 6:15, …).
+- **Row 2** (sub-header): A blank, then the **end time** of each slot
+  (e.g. 6:15, 6:30, …). By design, B2=C1, C2=D1, etc. — adjacent cells share
+  the same value, making it easy to read "column B = 6:00–6:15" at a glance.
+- **Data rows** (row 3 onward): one row per date, ordered chronologically.
+  Each timeslot cell contains the number of open swim lanes for that slot.
+  `0` means either pool closed or no lanes available — no distinction is made.
+- **Date column (A):** written as ISO `2026-06-23` so scripts can treat it as
+  a native date; the column format is set to display as "Tuesday, June 23, 2026"
+  for human readability.
+- **Week separators:** a thicker/bolder bottom border is applied after each
+  Sunday row, visually grouping Mon–Sun weeks.
+- **Upsert behaviour:** running the script on a date that already has a row
+  updates it in place rather than appending a duplicate.
+
+**Implementation notes:**
 - Requires enabling the Google Sheets API in the same GCP project and granting
   the service account Editor access to the target Sheet.
-- The Sheet can live in the same Drive folder as `lane_schedule.json`.
-- A good schema: columns = Date, Time, Open Lanes, [Category breakdown…]
+- The service account already has Drive access; Sheets API is a separate enable.
+- Sheet ID can be stored in `config.json` alongside the Drive folder ID.
 
 ### Local Mac development workflow
 **Problem:** Iterating on parser changes currently requires deploying to the Pi
