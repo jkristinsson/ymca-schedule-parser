@@ -20,6 +20,12 @@ output/*.pdf
 output/*.json
 cron.log
 
+# ── Example / calibration PDFs ────────────────────────────────────────────────
+# Real YMCA schedule PDFs are copyrighted and not committed.
+# Download the current one from https://www.annarborymca.org/aquatics/
+# and place it in examples/ for local testing. See README.md.
+examples/*.pdf
+
 # ── Python ────────────────────────────────────────────────────────────────────
 venv/
 .venv/
