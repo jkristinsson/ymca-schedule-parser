@@ -125,6 +125,26 @@ def download_pdf(url, dest_path):
     return dest_path
 
 
+def update_google_sheet(schedule_data):
+    """
+    Write lap-lane availability into the configured Google Sheet.
+    No-op if GDRIVE_SERVICE_ACCOUNT or GSHEET_ID is unset.
+    """
+    service_account_path = os.environ.get("GDRIVE_SERVICE_ACCOUNT")
+    sheet_id = os.environ.get("GSHEET_ID")
+
+    if not service_account_path:
+        log("GDRIVE_SERVICE_ACCOUNT not set -- skipping Sheets update.")
+        return
+    if not sheet_id:
+        log("GSHEET_ID not set -- skipping Sheets update.")
+        return
+
+    from update_sheet import update_sheet
+    update_sheet(service_account_path, sheet_id, schedule_data)
+    log(f"Updated Google Sheet (id={sheet_id}).")
+
+
 def upload_to_drive(local_json_path):
     """
     Upload/overwrite the JSON file in Google Drive using a service
@@ -210,6 +230,7 @@ def main():
     log(f"Wrote {len(days)} day(s) to {json_path}.")
 
     upload_to_drive(json_path)
+    update_google_sheet(output)
     log("Done.")
 
 

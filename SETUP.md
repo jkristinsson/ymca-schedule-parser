@@ -136,7 +136,39 @@ export GDRIVE_FOLDER_ID=10SiahnbDP0kvF2moDFmuA8QhUB-_c55F
 Run `fetch_and_parse.py` again — it should now log "Created new Drive
 file" or "Updated existing Drive file".
 
-## 5. Set up the daily cron job
+## 5. Set up Google Sheets (optional but recommended for Claude iOS)
+
+Claude's iOS app can read Google Sheets natively via the Drive connector,
+but cannot open raw `.json` files. Adding a Sheet gives you a human- and
+Claude-readable view of lane availability without any manual conversion.
+
+This uses the same service account you set up in §4 — no new credentials
+needed. You just need to enable one more API and create the Sheet.
+
+1. Enable the **Google Sheets API** in GCP Console (same project as Drive):
+   APIs & Services → Library → search "Google Sheets API" → Enable.
+
+2. In Google Drive, create a new Google Sheet (right-click → New → Google
+   Sheets). Name it something like "YMCA Lane Schedule".
+
+3. Share it with the service account's email address (the `client_email`
+   field in `service_account.json`) as **Editor**.
+
+4. Copy the document ID from the Sheet's URL:
+   `https://docs.google.com/spreadsheets/d/<ID>/edit` — the `<ID>` part.
+
+5. Add to your environment (alongside the Drive vars):
+
+   ```bash
+   export GSHEET_ID=<your-sheet-id>
+   ```
+
+Run `fetch_and_parse.py` again — it should log "Updated Google Sheet".
+The Sheet will have dates as rows and 15-minute timeslots (05:00–21:00)
+as columns, with the number of open lap-swim lanes in each cell (0 when
+the pool is closed or that time isn't in the schedule).
+
+## 6. Set up the daily cron job
 
 ```bash
 crontab -e
@@ -153,13 +185,13 @@ If you set the Drive env vars, source them in the cron job too (cron
 doesn't load your shell profile by default):
 
 ```cron
-0 4 * * * cd /home/pi/ymca_schedule/scripts && GDRIVE_SERVICE_ACCOUNT=/home/pi/ymca_schedule/service_account.json GDRIVE_FOLDER_ID=10SiahnbDP0kvF2moDFmuA8QhUB-_c55F /home/pi/ymca_schedule/venv/bin/python3 fetch_and_parse.py >> /home/pi/ymca_schedule/cron.log 2>&1
+0 4 * * * cd /home/pi/ymca_schedule/scripts && GDRIVE_SERVICE_ACCOUNT=/home/pi/ymca_schedule/service_account.json GDRIVE_FOLDER_ID=10SiahnbDP0kvF2moDFmuA8QhUB-_c55F GSHEET_ID=<your-sheet-id> /home/pi/ymca_schedule/venv/bin/python3 fetch_and_parse.py >> /home/pi/ymca_schedule/cron.log 2>&1
 ```
 
 Check `cron.log` after the first scheduled run to confirm it worked
 unattended.
 
-## 6. (Optional) Daily conflict check against your calendar
+## 7. (Optional) Daily conflict check against your calendar
 
 `check_swim_conflicts.py` can warn you if a planned swim session falls
 during a low-lane-availability window. It needs an `.ics` feed URL for
@@ -188,7 +220,7 @@ in `DEFAULT_WATCH_WINDOWS` (Monday evening, Saturday morning) which
 match your existing weekly fitness schedule, and you can adjust those
 constants directly in the script if your routine changes.
 
-## 7. How Claude reads this in future chats
+## 8. How Claude reads this in future chats
 
 Once `lane_schedule.json` is in a Google Drive folder, future claude.ai
 chats can find it via Google Drive search (e.g. "check the YMCA lane
