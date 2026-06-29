@@ -92,6 +92,31 @@ def _write_rows(service, sheet_id: str, updates: list, new_rows: list) -> None:
         ).execute()
 
 
+def _ensure_update_info_sheet(service, sheet_id: str) -> None:
+    meta = service.spreadsheets().get(spreadsheetId=sheet_id).execute()
+    existing_names = {s["properties"]["title"] for s in meta["sheets"]}
+    if "UpdateInfo" not in existing_names:
+        service.spreadsheets().batchUpdate(
+            spreadsheetId=sheet_id,
+            body={"requests": [{"addSheet": {"properties": {"title": "UpdateInfo"}}}]}
+        ).execute()
+
+
+def _write_update_info(service, sheet_id: str, generated_at: str, source_pdf_url: str) -> None:
+    pdf_name = source_pdf_url.split("/")[-1] if source_pdf_url else ""
+    rows = [
+        ["Last Updated", generated_at],
+        ["PDF Name", pdf_name],
+        ["PDF Link", source_pdf_url],
+    ]
+    service.spreadsheets().values().update(
+        spreadsheetId=sheet_id,
+        range="UpdateInfo!A1",
+        valueInputOption="RAW",
+        body={"values": rows}
+    ).execute()
+
+
 def _apply_formatting(service, sheet_id: str, sunday_row_numbers: list) -> None:
     if not sunday_row_numbers:
         return
@@ -150,3 +175,10 @@ def update_sheet(service_account_path: str, sheet_id: str, schedule: dict) -> No
         if datetime.strptime(date_str, "%Y-%m-%d").weekday() == 6
     ]
     _apply_formatting(service, sheet_id, sunday_rows)
+
+    _ensure_update_info_sheet(service, sheet_id)
+    _write_update_info(
+        service, sheet_id,
+        schedule.get("generated_at", ""),
+        schedule.get("source_pdf_url", ""),
+    )
