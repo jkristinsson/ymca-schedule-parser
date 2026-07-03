@@ -82,27 +82,49 @@ def find_current_pdf_url():
     resp.raise_for_status()
     html = resp.text
 
+    # Keywords that flag a PDF as definitely not the pool schedule.
+    # If the site accidentally points "View Pool Schedule" at one of these,
+    # skip it and let the regex fallbacks find the real schedule by URL pattern.
+    _NON_SCHEDULE_KEYWORDS = ("attire", "guideline", "policy", "waiver", "rules", "faq")
+
     try:
         from bs4 import BeautifulSoup
         soup = BeautifulSoup(html, "html.parser")
         for a in soup.find_all("a", href=True):
+            href = a["href"]
             if PDF_LINK_TEXT.lower() in a.get_text(strip=True).lower() and \
-               a["href"].lower().endswith(".pdf"):
-                return _resolve_url(a["href"])
+               href.lower().endswith(".pdf"):
+                if any(kw in href.lower() for kw in _NON_SCHEDULE_KEYWORDS):
+                    log(f"[WARN] Primary 'View Pool Schedule' link points to a "
+                        f"non-schedule PDF ({href}); skipping and trying fallbacks.")
+                    continue
+                return _resolve_url(href)
     except ImportError:
         log("beautifulsoup4 not installed -- falling back to regex link search.")
 
-    # Fallback 1: link text directly precedes/follows href in raw markup
+    def _is_likely_schedule(url):
+        return not any(kw in url.lower() for kw in _NON_SCHEDULE_KEYWORDS)
+
+    # Fallback 1: link text directly precedes/follows href in raw markup.
+    # Apply the same non-schedule filter so we don't pick up the same bad URL
+    # that the BS4 pass already rejected.
     match = re.search(
         r'href="([^"]+\.pdf)"[^>]*>\s*' + re.escape(PDF_LINK_TEXT),
         html, re.IGNORECASE,
     )
+    if match and not _is_likely_schedule(match.group(1)):
+        log(f"[WARN] Fallback-1a matched a non-schedule PDF ({match.group(1)}); skipping.")
+        match = None
     if not match:
         match = re.search(
             re.escape(PDF_LINK_TEXT) + r'.*?href="([^"]+\.pdf)"',
             html, re.IGNORECASE | re.DOTALL,
         )
-    # Fallback 2: any uploads PDF with "Natatorium" or "Schedule" in the name
+        if match and not _is_likely_schedule(match.group(1)):
+            log(f"[WARN] Fallback-1b matched a non-schedule PDF ({match.group(1)}); skipping.")
+            match = None
+    # Fallback 2: any uploads PDF with "Natatorium" or "Schedule" in the name.
+    # This regex is already URL-pattern-based so non-schedule PDFs won't match.
     if not match:
         match = re.search(r'href="([^"]*(?:Natatorium|Schedule)[^"]*\.pdf)"', html, re.IGNORECASE)
 
@@ -125,13 +147,18 @@ def download_pdf(url, dest_path):
     return dest_path
 
 
+def _sheet_env():
+    """Return (service_account_path, sheet_id) or (None, None) if unconfigured."""
+    return os.environ.get("GDRIVE_SERVICE_ACCOUNT"), os.environ.get("GSHEET_ID")
+
+
 def update_google_sheet(schedule_data):
     """
-    Write lap-lane availability into the configured Google Sheet.
+    Write lap-lane availability into the configured Google Sheet and
+    append an OK row to the UpdateInfo log.
     No-op if GDRIVE_SERVICE_ACCOUNT or GSHEET_ID is unset.
     """
-    service_account_path = os.environ.get("GDRIVE_SERVICE_ACCOUNT")
-    sheet_id = os.environ.get("GSHEET_ID")
+    service_account_path, sheet_id = _sheet_env()
 
     if not service_account_path:
         log("GDRIVE_SERVICE_ACCOUNT not set -- skipping Sheets update.")
@@ -140,9 +167,39 @@ def update_google_sheet(schedule_data):
         log("GSHEET_ID not set -- skipping Sheets update.")
         return
 
-    from update_sheet import update_sheet
+    from update_sheet import update_sheet, write_run_log
     update_sheet(service_account_path, sheet_id, schedule_data)
+    days_count = len(schedule_data.get("days", {}))
+    write_run_log(
+        service_account_path, sheet_id,
+        status="OK",
+        pdf_url=schedule_data.get("source_pdf_url", ""),
+        days_parsed=days_count,
+        details=f"Parsed {days_count} day(s) successfully.",
+    )
     log(f"Updated Google Sheet (id={sheet_id}).")
+
+
+def _log_run_error(pdf_url, tb_str):
+    """
+    Append an ERROR row to the UpdateInfo tab. Silently no-ops if
+    GDRIVE_SERVICE_ACCOUNT or GSHEET_ID is not configured, and swallows
+    any exception so the original error is what propagates.
+    """
+    service_account_path, sheet_id = _sheet_env()
+    if not service_account_path or not sheet_id:
+        return
+    try:
+        from update_sheet import write_run_log
+        write_run_log(
+            service_account_path, sheet_id,
+            status="ERROR",
+            pdf_url=pdf_url or "",
+            details=tb_str,
+        )
+        log("Error details written to UpdateInfo sheet.")
+    except Exception as inner:
+        log(f"[WARN] Could not write error to UpdateInfo sheet: {inner}")
 
 
 def upload_to_drive(local_json_path):
@@ -193,50 +250,54 @@ def main():
     pdf_path = OUTPUT_DIR / "latest_schedule.pdf"
     json_path = OUTPUT_DIR / "lane_schedule.json"
 
-    log("Resolving current PDF link from aquatics page...")
-    pdf_url = find_current_pdf_url()
-    log(f"Found PDF URL: {pdf_url}")
+    pdf_url = None  # kept in scope so the except block can include it in the error log
+    try:
+        log("Resolving current PDF link from aquatics page...")
+        pdf_url = find_current_pdf_url()
+        log(f"Found PDF URL: {pdf_url}")
 
-    log("Downloading PDF...")
-    download_pdf(pdf_url, pdf_path)
-    log(f"Downloaded to {pdf_path} ({pdf_path.stat().st_size} bytes).")
+        log("Downloading PDF...")
+        download_pdf(pdf_url, pdf_path)
+        log(f"Downloaded to {pdf_path} ({pdf_path.stat().st_size} bytes).")
 
-    log("Parsing PDF...")
-    days, legend = parse_schedule_pdf(str(pdf_path), debug=True)
+        log("Parsing PDF...")
+        days, legend = parse_schedule_pdf(str(pdf_path), debug=True)
 
-    if not days:
-        raise RuntimeError(
-            "Parser returned zero days. The PDF's layout likely changed "
-            "in a way that breaks the geometry assumptions in "
-            "parse_schedule.py. NOT overwriting the previous good JSON "
-            "output -- investigate before re-running."
-        )
+        if not days:
+            raise RuntimeError(
+                "Parser returned zero days. The PDF's layout likely changed "
+                "in a way that breaks the geometry assumptions in "
+                "parse_schedule.py. NOT overwriting the previous good JSON "
+                "output -- investigate before re-running."
+            )
 
-    output = {
-        "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
-        "source_pdf_url": pdf_url,
-        "legend": legend,
-        "available_category": AVAILABLE_CATEGORY,
-        "days": days,
-    }
+        output = {
+            "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            "source_pdf_url": pdf_url,
+            "legend": legend,
+            "available_category": AVAILABLE_CATEGORY,
+            "days": days,
+        }
 
-    # Write atomically: write to a temp file then rename, so a crash
-    # mid-write never leaves a corrupted JSON in place of a good one.
-    tmp_path = json_path.with_suffix(".json.tmp")
-    with open(tmp_path, "w") as f:
-        json.dump(output, f, indent=2)
-    tmp_path.replace(json_path)
+        # Write atomically: write to a temp file then rename, so a crash
+        # mid-write never leaves a corrupted JSON in place of a good one.
+        tmp_path = json_path.with_suffix(".json.tmp")
+        with open(tmp_path, "w") as f:
+            json.dump(output, f, indent=2)
+        tmp_path.replace(json_path)
 
-    log(f"Wrote {len(days)} day(s) to {json_path}.")
+        log(f"Wrote {len(days)} day(s) to {json_path}.")
 
-    upload_to_drive(json_path)
-    update_google_sheet(output)
-    log("Done.")
+        upload_to_drive(json_path)
+        update_google_sheet(output)
+        log("Done.")
+
+    except Exception:
+        tb = traceback.format_exc()
+        log("FAILED:\n" + tb)
+        _log_run_error(pdf_url, tb)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception:
-        log("FAILED:\n" + traceback.format_exc())
-        sys.exit(1)
+    main()
