@@ -50,7 +50,11 @@ from parse_schedule import parse_schedule_pdf, AVAILABLE_CATEGORY  # noqa: E402
 
 AQUATICS_PAGE_URL = "https://www.annarborymca.org/aquatics/"
 OUTPUT_DIR = Path(os.environ.get("YMCA_OUTPUT_DIR", str(Path(__file__).parent.parent / "output")))
-PDF_LINK_TEXT = "View Pool Schedule"
+
+# Substrings that flag a URL as definitely not the pool schedule.
+_NON_SCHEDULE_KEYWORDS = ("attire", "guideline", "policy", "waiver", "rules", "faq")
+
+_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; YMCAScheduleBot/1.0; personal use)"}
 
 
 def log(msg):
@@ -64,84 +68,167 @@ def _resolve_url(url):
     return url
 
 
+def _is_likely_schedule_url(url):
+    return not any(kw in url.lower() for kw in _NON_SCHEDULE_KEYWORDS)
+
+
+def _text_looks_like_schedule(text):
+    """True if link text suggests it leads to the pool/natatorium schedule."""
+    t = text.lower()
+    return (
+        bool(re.search(r'view\b.{0,30}\bschedule', t)) or
+        "pool schedule" in t or
+        "natatorium schedule" in t
+    )
+
+
+def _href_looks_like_schedule(href):
+    """True if the URL slug itself suggests a natatorium schedule page or PDF."""
+    h = href.lower()
+    return "natatorium" in h and "schedule" in h and _is_likely_schedule_url(href)
+
+
+def _find_pdf_on_page(page_url):
+    """
+    Fetch a URL that is expected to either BE a PDF or link to one.
+
+    The YMCA sometimes serves the PDF directly at a non-.pdf URL (e.g.
+    /natatorium-schedule-6-29-7-5/). We detect this via the response's
+    Content-Type header or the %PDF magic bytes, and return the URL as-is
+    in that case. Otherwise we parse the HTML and return the first PDF
+    link, preferring ones with 'natatorium' or 'schedule' in the URL.
+    """
+    resp = requests.get(page_url, timeout=20, headers=_HEADERS)
+    resp.raise_for_status()
+
+    # Check whether the response itself is a PDF.
+    content_type = resp.headers.get("Content-Type", "")
+    if "pdf" in content_type.lower() or resp.content[:4] == b"%PDF":
+        log(f"URL serves the PDF directly (non-.pdf URL): {page_url}")
+        return page_url
+
+    html = resp.text
+    pdf_links = []
+    try:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html, "html.parser")
+        pdf_links = [
+            _resolve_url(a["href"])
+            for a in soup.find_all("a", href=True)
+            if a["href"].lower().endswith(".pdf")
+        ]
+    except ImportError:
+        pdf_links = [
+            _resolve_url(m)
+            for m in re.findall(r'href="([^"]+\.pdf)"', html, re.IGNORECASE)
+        ]
+
+    if not pdf_links:
+        raise RuntimeError(f"No PDF link found on schedule page: {page_url}")
+
+    preferred = [u for u in pdf_links if "natatorium" in u.lower() or "schedule" in u.lower()]
+    return preferred[0] if preferred else pdf_links[0]
+
+
 def find_current_pdf_url():
     """
-    Fetch the aquatics page and find the href of the link whose visible
-    text is "View Pool Schedule" (or close to it). We search for the
-    pattern rather than hardcoding a URL, since the Y renames the PDF
-    file most weeks.
+    Fetch the aquatics page and resolve the current pool schedule PDF URL.
 
-    Primary method: real HTML parsing via BeautifulSoup (robust to
-    nested tags like <a><span>View Pool Schedule</span></a>).
-    Fallback: regex search for any .pdf link containing "Natatorium" or
-    "Schedule" in the filename, in case the link text itself changes.
+    Detection strategy (tried in order):
+
+    1. BeautifulSoup — match any <a> whose visible text looks like a
+       schedule link ("view * schedule", "pool schedule", "natatorium
+       schedule") OR whose href slug contains both "natatorium" and
+       "schedule". This handles both direct PDF links and the intermediate
+       WordPress page links (/natatorium-schedule-M-D-M-D/) the YMCA now
+       uses. The "Schedules" nav-bar link is naturally excluded because
+       its text is just "Schedules" and its href lacks "natatorium".
+
+    2. Regex text-based — same text patterns applied to raw HTML.
+
+    3. Regex href pattern — any href containing both "natatorium" and
+       "schedule".
+
+    4. Last resort — any PDF href whose filename contains "Natatorium"
+       or "Schedule".
+
+    If the matched link points to a page rather than a .pdf, we follow
+    it one level with _find_pdf_on_page() to find the embedded PDF.
+    Links whose URLs contain non-schedule keywords (attire, guideline,
+    policy …) are skipped at every stage.
     """
-    resp = requests.get(AQUATICS_PAGE_URL, timeout=20, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; YMCAScheduleBot/1.0; personal use)"
-    })
+    resp = requests.get(AQUATICS_PAGE_URL, timeout=20, headers=_HEADERS)
     resp.raise_for_status()
     html = resp.text
 
-    # Keywords that flag a PDF as definitely not the pool schedule.
-    # If the site accidentally points "View Pool Schedule" at one of these,
-    # skip it and let the regex fallbacks find the real schedule by URL pattern.
-    _NON_SCHEDULE_KEYWORDS = ("attire", "guideline", "policy", "waiver", "rules", "faq")
+    candidate_url = None
 
+    # --- Strategy 1: BeautifulSoup (text or href pattern) ---
     try:
         from bs4 import BeautifulSoup
         soup = BeautifulSoup(html, "html.parser")
         for a in soup.find_all("a", href=True):
             href = a["href"]
-            if PDF_LINK_TEXT.lower() in a.get_text(strip=True).lower() and \
-               href.lower().endswith(".pdf"):
-                if any(kw in href.lower() for kw in _NON_SCHEDULE_KEYWORDS):
-                    log(f"[WARN] Primary 'View Pool Schedule' link points to a "
-                        f"non-schedule PDF ({href}); skipping and trying fallbacks.")
+            text = a.get_text(strip=True)
+            if _text_looks_like_schedule(text) or _href_looks_like_schedule(href):
+                resolved = _resolve_url(href)
+                if not _is_likely_schedule_url(resolved):
+                    log(f"[WARN] Skipping non-schedule link: {resolved}")
                     continue
-                return _resolve_url(href)
+                candidate_url = resolved
+                log(f"Found schedule link (BS4): {candidate_url}")
+                break
     except ImportError:
-        log("beautifulsoup4 not installed -- falling back to regex link search.")
+        log("beautifulsoup4 not installed -- falling back to regex search.")
 
-    def _is_likely_schedule(url):
-        return not any(kw in url.lower() for kw in _NON_SCHEDULE_KEYWORDS)
+    # --- Strategy 2: regex text-based ---
+    if not candidate_url:
+        text_pat = r'(?:view\b.{0,30}\bschedule|pool\s+schedule|natatorium\s+schedule)'
+        for pattern in [
+            r'href="([^"]+)"[^>]*>\s*' + text_pat,   # href before text in markup
+            text_pat + r'.*?href="([^"]+)"',           # text before href in markup
+        ]:
+            m = re.search(pattern, html, re.IGNORECASE | re.DOTALL)
+            if m and _is_likely_schedule_url(m.group(1)):
+                candidate_url = _resolve_url(m.group(1))
+                log(f"Found schedule link (text regex): {candidate_url}")
+                break
 
-    # Fallback 1: link text directly precedes/follows href in raw markup.
-    # Apply the same non-schedule filter so we don't pick up the same bad URL
-    # that the BS4 pass already rejected.
-    match = re.search(
-        r'href="([^"]+\.pdf)"[^>]*>\s*' + re.escape(PDF_LINK_TEXT),
-        html, re.IGNORECASE,
-    )
-    if match and not _is_likely_schedule(match.group(1)):
-        log(f"[WARN] Fallback-1a matched a non-schedule PDF ({match.group(1)}); skipping.")
-        match = None
-    if not match:
-        match = re.search(
-            re.escape(PDF_LINK_TEXT) + r'.*?href="([^"]+\.pdf)"',
-            html, re.IGNORECASE | re.DOTALL,
+    # --- Strategy 3: any href containing "natatorium" + "schedule" ---
+    if not candidate_url:
+        m = re.search(
+            r'href="([^"]*natatorium[^"]*schedule[^"]*|[^"]*schedule[^"]*natatorium[^"]*)"',
+            html, re.IGNORECASE,
         )
-        if match and not _is_likely_schedule(match.group(1)):
-            log(f"[WARN] Fallback-1b matched a non-schedule PDF ({match.group(1)}); skipping.")
-            match = None
-    # Fallback 2: any uploads PDF with "Natatorium" or "Schedule" in the name.
-    # This regex is already URL-pattern-based so non-schedule PDFs won't match.
-    if not match:
-        match = re.search(r'href="([^"]*(?:Natatorium|Schedule)[^"]*\.pdf)"', html, re.IGNORECASE)
+        if m and _is_likely_schedule_url(m.group(1)):
+            candidate_url = _resolve_url(m.group(1))
+            log(f"Found schedule link (href pattern): {candidate_url}")
 
-    if not match:
+    # --- Strategy 4: last resort — PDF filename contains Natatorium or Schedule ---
+    if not candidate_url:
+        m = re.search(r'href="([^"]*(?:Natatorium|Schedule)[^"]*\.pdf)"', html, re.IGNORECASE)
+        if m:
+            candidate_url = _resolve_url(m.group(1))
+            log(f"Found schedule PDF (filename fallback): {candidate_url}")
+
+    if not candidate_url:
         raise RuntimeError(
-            "Could not find the 'View Pool Schedule' PDF link on the aquatics "
-            "page. The site's markup may have changed -- inspect "
+            "Could not find the pool schedule link on the aquatics page. "
+            "The site's markup may have changed -- inspect "
             f"{AQUATICS_PAGE_URL} manually."
         )
 
-    return _resolve_url(match.group(1))
+    # Direct PDF link — done.
+    if candidate_url.lower().endswith(".pdf"):
+        return candidate_url
+
+    # Intermediate page — follow it to find the embedded PDF.
+    log(f"Schedule link is a page (not a PDF); fetching to find the embedded PDF...")
+    return _find_pdf_on_page(candidate_url)
 
 
 def download_pdf(url, dest_path):
-    resp = requests.get(url, timeout=30, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; YMCAScheduleBot/1.0; personal use)"
-    })
+    resp = requests.get(url, timeout=30, headers=_HEADERS)
     resp.raise_for_status()
     dest_path.write_bytes(resp.content)
     return dest_path
@@ -223,7 +310,7 @@ def upload_to_drive(local_json_path):
     from googleapiclient.http import MediaFileUpload
 
     creds = service_account.Credentials.from_service_account_file(
-        service_account_path, scopes=["https://www.googleapis.com/auth/drive.file"]
+        service_account_path, scopes=["https://www.googleapis.com/auth/drive"]
     )
     drive = build("drive", "v3", credentials=creds)
 
@@ -231,6 +318,8 @@ def upload_to_drive(local_json_path):
 
     # Check whether a file with this name already exists in the target
     # folder; if so, update it in place rather than creating a duplicate.
+    # drive.file scope only sees files the app itself created; the broader
+    # drive scope lets us reliably search the shared folder.
     query = f"name = '{filename}' and '{folder_id}' in parents and trashed = false"
     existing = drive.files().list(q=query, fields="files(id, name)").execute()
     media = MediaFileUpload(str(local_json_path), mimetype="application/json")

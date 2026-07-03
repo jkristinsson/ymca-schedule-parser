@@ -214,7 +214,7 @@ def write_run_log(
     _ensure_update_info_tab(service, sheet_id)
     _ensure_update_info_headers(service, sheet_id)
 
-    pdf_file = pdf_url.split("/")[-1] if pdf_url else ""
+    pdf_file = pdf_url.rstrip("/").split("/")[-1] if pdf_url else ""
     row = [
         datetime.now().isoformat(timespec="seconds"),
         status,
