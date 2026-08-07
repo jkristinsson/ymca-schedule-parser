@@ -1,5 +1,30 @@
 # Planned Improvements
 
+## GXP retirement checklist (do this once the GXP Doc pipeline is proven)
+
+The legacy PDF pipeline (`parse_schedule.py`, `fetch_and_parse.py`,
+`update_sheet.py`) is left running unmaintained in parallel with the new
+GXP pipeline (`gxp_*.py`) until the Doc has been correct for a few days.
+Per `incoming/lane-schedule-implementation-spec.md` §8:
+
+1. **Archive the last old-format PDF before it disappears.** The YMCA's
+   last publish is `Natatorium-Schedule-8.17.pdf` (~2026-08-17). One
+   `curl` before then, kept somewhere durable — it's the only fallback
+   if the GXP switchover slips.
+2. **Run both pipelines in parallel for ~3 days** once GXP is deployed to
+   `mead`, and spot-check the Doc against the PDF/Sheet daily.
+3. **Stop the old PDF cron** (`fetch_and_parse.py`'s 4am job) once the
+   Doc has been correct for those ~3 days.
+4. **Before deleting `lane_schedule.json` or the Sheet**, confirm nothing
+   else reads them — check the DAKboard Pi in particular (mentioned in
+   the migration spec as a possible consumer; not yet confirmed either
+   way).
+5. Keep `parse_schedule.py`/`pdf_source.py` logic in the repo
+   unmaintained afterward, purely as documentation of the color-legend →
+   category mapping. Don't repair its known defects (stale trailing page,
+   opening-block row misalignment — see git history / prior memory notes
+   for details).
+
 ## High priority
 
 ### Google Sheets output

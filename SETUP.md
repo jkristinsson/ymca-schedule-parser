@@ -227,3 +227,92 @@ chats can find it via Google Drive search (e.g. "check the YMCA lane
 schedule for Monday" → I search Drive for `lane_schedule.json` and
 read it). No need to re-upload it manually each time, and no PDF
 re-parsing in chat at all.
+
+## 9. GXP lane-availability Doc (new pipeline, runs alongside the above)
+
+The YMCA is retiring the PDF schedule in favor of a GroupExPro (GXP)
+system. `scripts/gxp_publish.py` fetches from GXP directly, parses the
+interval-based schedule it returns, and writes a plain-text lane
+availability document to Google Drive — this replaces the *input* side
+only; it does not touch `lane_schedule.json` or the Sheet, which keep
+running from the legacy pipeline until it's retired (see FUTURE.md's
+retirement checklist).
+
+**Why a Doc and not another Sheet:** GXP returns *intervals* ("Lap Swim,
+Lanes 1-6, 5:30am-9:30am"), not a painted grid — there's no 64-slot grid
+to fill in. A short interval-based document is both fewer tokens for
+Claude to read and easier for a human to skim on a phone.
+
+### 9.1 Create and share the Google Doc
+
+This uses the **same service account** already set up in §4 — no new
+credentials needed, and reuses the same Drive folder as
+`lane_schedule.json` (no new sharing step for the folder itself).
+
+1. In the existing **Claude / YMCA Lane Schedule** Drive folder
+   (`10SiahnbDP0kvF2moDFmuA8QhUB-_c55F`), create a new blank Google Doc
+   (right-click → New → Google Docs). Name it something like "YMCA Lane
+   Availability".
+2. Share it with the service account's email address (the `client_email`
+   field in `service_account.json`) as **Editor** — same as the Sheet in
+   §5. A file needs its own share even though it lives in an
+   already-shared folder.
+3. Copy the document ID from its URL:
+   `https://docs.google.com/document/d/<ID>/edit` — the `<ID>` part.
+4. Add to your environment (alongside the Drive/Sheets vars):
+
+   ```bash
+   export GDOC_ID=<your-doc-id>
+   ```
+
+### 9.2 First test run
+
+```bash
+cd scripts
+python3 gxp_publish.py --dry-run
+```
+
+`--dry-run` fetches and parses for real but prints the document body to
+stdout instead of uploading — use this first to sanity-check the output
+before writing to the real Doc. Compare it against
+`incoming/lane-schedule-doc-SAMPLE.txt` for the expected shape.
+
+Once that looks right, drop `--dry-run`:
+
+```bash
+python3 gxp_publish.py
+```
+
+This should log `Updated Google Doc (id=...)`. Open the Doc and confirm
+the STATUS block shows `Fetch result: OK` and today's date is the first
+day in the SCHEDULE section.
+
+Cache/state live in `../cache/` (gitignored): `gxp_raw/` (raw PDFs,
+etiquette-cached), `gxp_state.json` (last-updated / last-successful-fetch
+timestamps), `gxp_last_good_days.json` (per-day fallback data used when
+a fetch fails — see the failure-handling notes at the top of
+`gxp_publish.py`).
+
+### 9.3 Cron job
+
+Runs independently of the 4am PDF job, on its own 8-hour cadence
+(spec: avoid exactly-on-the-hour):
+
+```cron
+45 5,13,21 * * * cd /home/pi/ymca_schedule/scripts && GDRIVE_SERVICE_ACCOUNT=/home/pi/ymca_schedule/service_account.json GDOC_ID=<your-doc-id> /home/pi/ymca_schedule/venv/bin/python3 gxp_publish.py >> /home/pi/ymca_schedule/gxp_cron.log 2>&1
+```
+
+The `/pi-deploy` skill's `/pi-run-gxp` and `/pi-cron` commands automate
+this — see `.claude/skills/pi-deploy.md`.
+
+### 9.4 Golden-fixture regression test
+
+`tests/test_gxp_golden.py` checks the parser against a frozen real GXP
+response and known-good hand-verified output. The fixture PDF isn't
+committed (same copyright-cautious policy as `examples/*.pdf`); fetch it
+once:
+
+```bash
+python3 tests/fetch_golden_fixture.py
+python3 tests/test_gxp_golden.py
+```

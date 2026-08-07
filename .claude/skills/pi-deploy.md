@@ -4,9 +4,10 @@ Deploy code to, and debug on, the Raspberry Pi over SSH/SCP.
 
 ## Trigger phrases
 - `/pi-deploy` — deploy latest code to Pi
-- `/pi-run` — run fetch_and_parse.py on Pi right now
+- `/pi-run` — run fetch_and_parse.py (legacy PDF pipeline) on Pi right now
+- `/pi-run-gxp` — run gxp_publish.py (GXP pipeline) on Pi right now
 - `/pi-logs` — tail the cron log on Pi
-- `/pi-cron` — show or install the cron job on Pi
+- `/pi-cron` — show or install the cron jobs on Pi (both pipelines)
 - `/pi-status` — check if the Pi is reachable and show last log lines
 
 ## How to use this skill
@@ -43,6 +44,7 @@ rsync -avz --progress \
   --exclude='venv/' \
   --exclude='.venv/' \
   --exclude='output/' \
+  --exclude='cache/' \
   --exclude='__pycache__/' \
   --exclude='*.pyc' \
   --exclude='*service_account*.json' \
@@ -50,6 +52,7 @@ rsync -avz --progress \
   --exclude='pi-config.local.sh' \
   --exclude='.env' \
   --exclude='cron.log' \
+  --exclude='gxp_cron.log' \
   --exclude='Temp/' \
   "$(git rev-parse --show-toplevel)/" \
   "$PI_HOST:$PI_REMOTE_PATH/"
@@ -83,18 +86,44 @@ ssh "$PI_HOST" "cd $PI_REMOTE_PATH/scripts && $PI_VENV_PYTHON fetch_and_parse.py
 
 ---
 
+## /pi-run-gxp — run the GXP pipeline on the Pi right now
+
+Runs `gxp_publish.py` interactively (stderr streamed live). Ask the user for
+`GDOC_ID` if it's not already known (see SETUP.md §9.1) — don't guess it.
+
+```bash
+source "$(git rev-parse --show-toplevel)/pi-config.local.sh"
+ssh "$PI_HOST" "cd $PI_REMOTE_PATH/scripts && \
+  GDRIVE_SERVICE_ACCOUNT=$PI_REMOTE_PATH/service_account.json \
+  GDOC_ID=<doc-id> \
+  $PI_VENV_PYTHON gxp_publish.py"
+```
+
+For a dry run (prints the body instead of uploading — good for a first check
+after deploying):
+
+```bash
+source "$(git rev-parse --show-toplevel)/pi-config.local.sh"
+ssh "$PI_HOST" "cd $PI_REMOTE_PATH/scripts && $PI_VENV_PYTHON gxp_publish.py --dry-run"
+```
+
+---
+
 ## /pi-logs — tail cron.log on the Pi
 
 ```bash
 source "$(git rev-parse --show-toplevel)/pi-config.local.sh"
+echo "=== Legacy PDF pipeline ==="
 ssh "$PI_HOST" "tail -50 $PI_REMOTE_PATH/cron.log"
+echo "=== GXP pipeline ==="
+ssh "$PI_HOST" "tail -50 $PI_REMOTE_PATH/gxp_cron.log 2>/dev/null || echo 'No gxp_cron.log yet'"
 ```
 
-For live follow: `ssh "$PI_HOST" "tail -f $PI_REMOTE_PATH/cron.log"`
+For live follow: `ssh "$PI_HOST" "tail -f $PI_REMOTE_PATH/cron.log"` (or `gxp_cron.log`)
 
 ---
 
-## /pi-cron — manage the cron job
+## /pi-cron — manage the cron jobs
 
 **Show current crontab:**
 ```bash
@@ -102,12 +131,22 @@ source "$(git rev-parse --show-toplevel)/pi-config.local.sh"
 ssh "$PI_HOST" "crontab -l"
 ```
 
-**Install/replace the daily 4am cron job** (ask user to confirm before running):
+**Install/replace the daily 4am legacy PDF cron job** (ask user to confirm before running):
 ```bash
 source "$(git rev-parse --show-toplevel)/pi-config.local.sh"
 CRON_LINE="0 4 * * * cd $PI_REMOTE_PATH/scripts && GDRIVE_SERVICE_ACCOUNT=$PI_REMOTE_PATH/service_account.json GDRIVE_FOLDER_ID=10SiahnbDP0kvF2moDFmuA8QhUB-_c55F $PI_VENV_PYTHON fetch_and_parse.py >> $PI_REMOTE_PATH/cron.log 2>&1"
 ssh "$PI_HOST" "(crontab -l 2>/dev/null | grep -v fetch_and_parse; echo '$CRON_LINE') | crontab -"
 echo "Cron job installed. Verify with: ssh $PI_HOST crontab -l"
+```
+
+**Install/replace the GXP cron job** (3x/day, avoids exactly-on-the-hour; runs
+alongside the legacy job above, does not replace it — ask user to confirm and
+for `GDOC_ID` before running):
+```bash
+source "$(git rev-parse --show-toplevel)/pi-config.local.sh"
+CRON_LINE="45 5,13,21 * * * cd $PI_REMOTE_PATH/scripts && GDRIVE_SERVICE_ACCOUNT=$PI_REMOTE_PATH/service_account.json GDOC_ID=<doc-id> $PI_VENV_PYTHON gxp_publish.py >> $PI_REMOTE_PATH/gxp_cron.log 2>&1"
+ssh "$PI_HOST" "(crontab -l 2>/dev/null | grep -v gxp_publish; echo '$CRON_LINE') | crontab -"
+echo "GXP cron job installed. Verify with: ssh $PI_HOST crontab -l"
 ```
 
 ---
@@ -118,10 +157,14 @@ echo "Cron job installed. Verify with: ssh $PI_HOST crontab -l"
 source "$(git rev-parse --show-toplevel)/pi-config.local.sh"
 echo "=== Ping ==="
 ssh "$PI_HOST" "echo 'Pi reachable: OK' && uname -a"
-echo "=== Last 10 log lines ==="
+echo "=== Last 10 log lines (legacy) ==="
 ssh "$PI_HOST" "tail -10 $PI_REMOTE_PATH/cron.log 2>/dev/null || echo 'No cron.log yet'"
+echo "=== Last 10 log lines (GXP) ==="
+ssh "$PI_HOST" "tail -10 $PI_REMOTE_PATH/gxp_cron.log 2>/dev/null || echo 'No gxp_cron.log yet'"
 echo "=== Output files ==="
 ssh "$PI_HOST" "ls -lh $PI_REMOTE_PATH/output/ 2>/dev/null || echo 'No output dir yet'"
+echo "=== GXP cache/state ==="
+ssh "$PI_HOST" "cat $PI_REMOTE_PATH/cache/gxp_state.json 2>/dev/null || echo 'No gxp_state.json yet'"
 ```
 
 ---

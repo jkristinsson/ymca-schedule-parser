@@ -1,9 +1,25 @@
 # Ann Arbor YMCA Lap Pool Lane Schedule Watcher
 
-Solves one specific problem: the YMCA's published lap pool schedule is a
-color-coded grid (Excel exported to a multi-page PDF), and reading "how many
-of the 6 lap lanes are open at a given date/time" from it by eye is genuinely
-hard — especially across ~4–5 weeks of dense 15-minute-interval grids.
+Solves one specific problem: reading "how many of the 6 lap lanes are open
+at a given date/time" from the YMCA's published schedule by eye is genuinely
+hard, especially days ahead.
+
+**Two pipelines currently run in parallel**, during the YMCA's migration off
+its old PDF export to a GroupExPro (GXP) booking system:
+
+- **Legacy (PDF → JSON/Sheet):** downloads the YMCA's color-coded Excel-export
+  PDF daily, reads the exact vector fill color of every grid cell, and writes
+  `lane_schedule.json` + a Google Sheet. This is the original pipeline,
+  described in the rest of this section. The source PDF is being retired by
+  the YMCA (last publish ~2026-08-17) — see FUTURE.md's retirement checklist.
+- **GXP (GXP → Google Doc):** fetches directly from GXP's `print_calendar.php`
+  endpoint (an interval-based schedule, not a grid) and writes a plain-text
+  lane-availability document to Google Drive. This is the pipeline that
+  survives the migration. See **`incoming/lane-schedule-implementation-spec.md`**
+  for the design and **SETUP.md §9** for setup; scripts are the `gxp_*.py`
+  files in `scripts/`.
+
+The rest of this README covers the legacy PDF pipeline.
 
 This downloads that PDF daily, reads the *exact* vector fill color of every
 grid cell (deterministic, no OCR/vision needed), and outputs a clean JSON
@@ -21,10 +37,20 @@ ymca-schedule-parser/
 ├── .env.example             template for GDRIVE_* env vars
 ├── pi-config.example.sh     template for Pi SSH config
 ├── scripts/
-│   ├── parse_schedule.py        core parser: PDF → structured JSON
-│   ├── fetch_and_parse.py       daily orchestration: fetch, parse, upload
+│   ├── parse_schedule.py        legacy: PDF → structured JSON
+│   ├── fetch_and_parse.py       legacy daily orchestration: fetch, parse, upload
 │   ├── query_lanes.py           CLI helper: look up open lanes for a date/time
-│   └── check_swim_conflicts.py  cross-check calendar against low-lane windows
+│   ├── check_swim_conflicts.py  cross-check calendar against low-lane windows
+│   ├── gxp_config.py            GXP: shared IDs, category map, hours, w_param()
+│   ├── gxp_lanes.py             GXP: lane-label parsing
+│   ├── gxp_client.py            GXP: fetch + etiquette + raw-PDF caching
+│   ├── gxp_parse.py             GXP: PDF → ClassEntry list
+│   ├── gxp_render.py            GXP: intervals → document body
+│   └── gxp_publish.py           GXP orchestration: fetch, render, upload to Doc
+├── tests/
+│   ├── test_gxp_golden.py       golden-fixture regression test for the GXP parser
+│   └── fetch_golden_fixture.py  fetches the frozen fixture PDF (gitignored)
+├── incoming/                 research hand-off docs for the GXP migration
 ├── examples/                gitignored PDFs for local testing (see below)
 │   └── .gitkeep
 └── output/                  gitignored; cron and local runs write here

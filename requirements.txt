@@ -2,6 +2,11 @@ PyMuPDF>=1.24
 requests>=2.31
 beautifulsoup4>=4.12
 
+# Used by the GXP pipeline (scripts/gxp_parse.py) to parse the
+# GroupExPro print_calendar PDF -- word-level x0/top extraction is
+# cleaner via pdfplumber than PyMuPDF's dict text format for this layout.
+pdfplumber>=0.10
+
 # Only needed if you set up Google Drive upload:
 google-api-python-client>=2.100
 google-auth>=2.23

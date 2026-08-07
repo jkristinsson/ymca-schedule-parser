@@ -20,11 +20,18 @@ output/*.pdf
 output/*.json
 cron.log
 
+# ── GXP pipeline runtime cache (raw PDFs, state, last-good body) ─────────────
+cache/
+
 # ── Example / calibration PDFs ────────────────────────────────────────────────
 # Real YMCA schedule PDFs are copyrighted and not committed.
 # Download the current one from https://www.annarborymca.org/aquatics/
 # and place it in examples/ for local testing. See README.md.
 examples/*.pdf
+
+# Same policy for the GXP golden-fixture PDF -- regenerate locally with
+# tests/fetch_golden_fixture.py before running tests/test_gxp_golden.py.
+tests/fixtures/*.pdf
 
 # ── Python ────────────────────────────────────────────────────────────────────
 venv/
