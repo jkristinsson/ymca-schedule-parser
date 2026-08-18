@@ -7,19 +7,28 @@ The legacy PDF pipeline (`parse_schedule.py`, `fetch_and_parse.py`,
 GXP pipeline (`gxp_*.py`) until the Doc has been correct for a few days.
 Per `incoming/lane-schedule-implementation-spec.md` §8:
 
-1. **Archive the last old-format PDF before it disappears.** The YMCA's
-   last publish is `Natatorium-Schedule-8.17.pdf` (~2026-08-17). One
-   `curl` before then, kept somewhere durable — it's the only fallback
-   if the GXP switchover slips.
+1. ~~**Archive the last old-format PDF before it disappears.**~~ **Done.**
+   `Natatorium-Schedule-8.17.pdf` is saved at `incoming/Natatorium-Schedule-8.17.pdf`
+   (local only, not committed — see `incoming/` policy).
 2. **Run both pipelines in parallel for ~3 days** once GXP is deployed to
-   `mead`, and spot-check the Doc against the PDF/Sheet daily.
-3. **Stop the old PDF cron** (`fetch_and_parse.py`'s 4am job) once the
-   Doc has been correct for those ~3 days.
-4. **Before deleting `lane_schedule.json` or the Sheet**, confirm nothing
+   `mead`, and spot-check the Doc against the PDF/Sheet daily. GXP has
+   been live since 2026-08-06 and this window has already paid off once:
+   it's how the Aug 30–Sep 6 facility-closure rendering bug (GXP silently
+   returning zero bookings for a real closure, not a fetch failure — fixed
+   2026-08-17, see the `gxp_facility_closure_aug2026` memory) was caught
+   before cutover instead of after.
+3. **Before stopping the old PDF cron, let the GXP pipeline run through
+   the Aug 30–Sep 6 closure and the Sep 7 reopening.** That's a real
+   edge case (a multi-day full closure, then a resumption of normal
+   GXP data) worth seeing the new pipeline handle cleanly with the old
+   one still available as a fallback, before removing the fallback.
+4. **Stop the old PDF cron** (`fetch_and_parse.py`'s 4am job) once the
+   Doc has been correct through that closure/reopening cycle.
+5. **Before deleting `lane_schedule.json` or the Sheet**, confirm nothing
    else reads them — check the DAKboard Pi in particular (mentioned in
    the migration spec as a possible consumer; not yet confirmed either
    way).
-5. Keep `parse_schedule.py`/`pdf_source.py` logic in the repo
+6. Keep `parse_schedule.py`/`pdf_source.py` logic in the repo
    unmaintained afterward, purely as documentation of the color-legend →
    category mapping. Don't repair its known defects (stale trailing page,
    opening-block row misalignment — see git history / prior memory notes
