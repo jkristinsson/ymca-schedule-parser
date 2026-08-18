@@ -47,6 +47,8 @@ HOW_TO_READ = (
     "    likely pattern rather than a confirmed schedule.\n"
     "  - Days marked [STALE -- from <date>] use the last successfully fetched data\n"
     "    for that day, not this run's -- something failed. Say so before answering.\n"
+    "  - Days marked [CLOSED] are a known facility closure (e.g. renovations),\n"
+    "    not a data problem -- the pool is not available at all that day.\n"
     "  - If \"Last successful fetch\" is more than 24 hours before \"Last updated\",\n"
     "    the whole schedule below may be stale. Say so before answering.\n"
     "  - This is a live schedule. YMCA Aquatics staff may claim a lane at any time.\n"
@@ -121,11 +123,21 @@ def describe(seg):
     return len(free), rng(free), "; ".join(bits)
 
 
-def render_day(date_obj, entries, today, provisional_after, stale_from=None):
+def render_day(date_obj, entries, today, provisional_after, stale_from=None, closed_reason=None):
     """One day -> (lines, conflict_count). `stale_from` marks a
-    cache-substituted day (spec §6: `[STALE -- from <date>]`)."""
-    open_m, close_m, segs, conflicts = day_intervals(date_obj, entries)
+    cache-substituted day (spec §6: `[STALE -- from <date>]`). `closed_reason`
+    marks a known facility closure -- takes priority over stale/provisional,
+    since it's a known fact, not a guess about missing data."""
     tag = " (TODAY)" if date_obj == today else ""
+    if closed_reason is not None:
+        lines = [
+            f"--- {date_obj.strftime('%A, %B %-d')}{tag} [CLOSED] ---",
+            f"    POOL CLOSED -- {closed_reason}",
+            "",
+        ]
+        return lines, 0
+
+    open_m, close_m, segs, conflicts = day_intervals(date_obj, entries)
     if date_obj > provisional_after:
         tag += " [PROVISIONAL]"
     if stale_from is not None:
@@ -150,15 +162,19 @@ def render_day(date_obj, entries, today, provisional_after, stale_from=None):
     return lines, len(conflicts)
 
 
-def render_schedule_section(dates, entries_by_date, today, provisional_after, stale_days=None):
+def render_schedule_section(dates, entries_by_date, today, provisional_after,
+                             stale_days=None, closed_days=None):
     """`dates`: sorted dates to render (today or later only -- past days
     are dropped per spec §4 "Drop past days entirely").
     `stale_days`: optional {date: original_date} for cache-substituted days.
+    `closed_days`: optional {date: reason} for known facility closures.
 
     Returns (lines, total_conflicts, empty_days) where empty_days lists
-    dates with zero entries during opening hours (spec §6 guard rail).
+    dates with zero entries during opening hours (spec §6 guard rail) --
+    closed days are not "empty" in that sense, so they're excluded.
     """
     stale_days = stale_days or {}
+    closed_days = closed_days or {}
     lines = ["SCHEDULE", ""]
     total_conflicts = 0
     empty_days = []
@@ -166,10 +182,11 @@ def render_schedule_section(dates, entries_by_date, today, provisional_after, st
         if d < today:
             continue
         day_entries = entries_by_date.get(d, [])
-        if not day_entries:
+        if not day_entries and d not in closed_days:
             empty_days.append(d)
         day_lines, n_conflicts = render_day(
-            d, day_entries, today, provisional_after, stale_from=stale_days.get(d)
+            d, day_entries, today, provisional_after,
+            stale_from=stale_days.get(d), closed_reason=closed_days.get(d),
         )
         lines.extend(day_lines)
         total_conflicts += n_conflicts

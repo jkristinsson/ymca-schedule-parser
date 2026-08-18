@@ -85,3 +85,20 @@ def facility_hours_minutes(date_obj):
     oh, om = map(int, open_s.split(":"))
     ch, cm = map(int, close_s.split(":"))
     return oh * 60 + om, ch * 60 + cm
+
+
+# --- Known facility closures (manual override; GXP has no way to represent
+# this -- it just stops returning bookings, indistinguishable from
+# not-yet-published) --------------------------------------------------------
+# Each entry: (start_date, end_date, reason). Both dates inclusive.
+FACILITY_CLOSURES = [
+    (datetime.date(2026, 8, 30), datetime.date(2026, 9, 6), "Closed for renovations"),
+]
+
+
+def closure_reason(date_obj):
+    """Reason string if date_obj falls within a known closure, else None."""
+    for start, end, reason in FACILITY_CLOSURES:
+        if start <= date_obj <= end:
+            return reason
+    return None

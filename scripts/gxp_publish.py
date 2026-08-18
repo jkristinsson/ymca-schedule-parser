@@ -55,7 +55,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from gxp_client import fetch_window, FetchError, MIN_REQUEST_INTERVAL  # noqa: E402
-from gxp_config import w_param, PROVISIONAL_AFTER_DAYS, GXP_ACCOUNT, GXP_LOCATION_LAP_POOL  # noqa: E402
+from gxp_config import (  # noqa: E402
+    w_param, PROVISIONAL_AFTER_DAYS, GXP_ACCOUNT, GXP_LOCATION_LAP_POOL, closure_reason,
+)
 from gxp_parse import parse_pdf, ClassEntry, GXPParseError  # noqa: E402
 from gxp_render import render_schedule_section, render_document, format_status  # noqa: E402
 
@@ -174,13 +176,22 @@ def fetch_and_parse_windows(today, log=log):
 # --- merge with cache ------------------------------------------------------------
 
 def merge_with_cache(today, fresh_by_date, last_good_days):
-    """Returns (render_by_date, dates_final, stale_days, day_errors)."""
+    """Returns (render_by_date, dates_final, stale_days, day_errors, closed_days)."""
     render_by_date = {}
     stale_days = {}
+    closed_days = {}
     day_errors = []
     dates = [today + datetime.timedelta(days=i) for i in range(HORIZON_DAYS)]
 
     for d in dates:
+        reason = closure_reason(d)
+        if reason is not None:
+            # Known closure -- a fact, not a fetch problem. Takes priority
+            # over fresh/cached data: GXP may still return old bookings for
+            # a closed date (nothing revokes those on its end).
+            closed_days[d] = reason
+            render_by_date[d] = []
+            continue
         fresh = fresh_by_date.get(d)
         if fresh:
             render_by_date[d] = fresh
@@ -196,7 +207,7 @@ def merge_with_cache(today, fresh_by_date, last_good_days):
             day_errors.append(f"{d.isoformat()}: {reason} and no cached fallback -- day omitted")
 
     dates_final = sorted(render_by_date)
-    return render_by_date, dates_final, stale_days, day_errors
+    return render_by_date, dates_final, stale_days, day_errors, closed_days
 
 
 def main():
@@ -219,7 +230,7 @@ def main():
         if not any(f"start {today + datetime.timedelta(days=offset)}" in e for e in window_errors)
     )
 
-    render_by_date, dates_final, stale_days, day_errors = merge_with_cache(today, fresh_by_date, last_good_days)
+    render_by_date, dates_final, stale_days, day_errors, closed_days = merge_with_cache(today, fresh_by_date, last_good_days)
     all_errors = window_errors + day_errors
 
     guard_rail_failed = len(dates_final) < MIN_RENDERABLE_DAYS or (dates_final and dates_final[0] != today)
@@ -254,7 +265,8 @@ def main():
 
     provisional_after = today + datetime.timedelta(days=PROVISIONAL_AFTER_DAYS)
     schedule_lines, n_conflicts, empty_days = render_schedule_section(
-        dates_final, render_by_date, today, provisional_after, stale_days=stale_days
+        dates_final, render_by_date, today, provisional_after,
+        stale_days=stale_days, closed_days=closed_days,
     )
     status_lines = format_status(
         last_updated=now_str,
@@ -289,7 +301,7 @@ def main():
         # stale/substituted dates should keep their original fetched_on,
         # not be re-stamped as if freshly re-verified.
         for d, entries in fresh_by_date.items():
-            if entries:
+            if entries and d not in closed_days:
                 last_good_days[d.isoformat()] = {
                     "fetched_on": today.isoformat(),
                     "entries": _serialize_entries(entries),
