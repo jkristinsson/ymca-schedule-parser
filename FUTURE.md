@@ -22,94 +22,74 @@ Per `incoming/lane-schedule-implementation-spec.md` §8:
    edge case (a multi-day full closure, then a resumption of normal
    GXP data) worth seeing the new pipeline handle cleanly with the old
    one still available as a fallback, before removing the fallback.
-4. **Stop the old PDF cron** (`fetch_and_parse.py`'s 4am job) once the
-   Doc has been correct through that closure/reopening cycle.
-5. **Before deleting `lane_schedule.json` or the Sheet**, confirm nothing
-   else reads them — check the DAKboard Pi in particular (mentioned in
-   the migration spec as a possible consumer; not yet confirmed either
-   way).
+4. ~~**Stop the old PDF cron**~~ **Done 2026-11-29.** The 4am
+   `fetch_and_parse.py` job was removed from `mead`'s crontab. It had been
+   failing nightly since 2026-08-01 ("No PDF link found on schedule
+   page"). The previous crontab is backed up at
+   `~/crontab.backup.20261129` on `mead`. Only `gxp_publish.py` runs now.
+5. **DAKboard consumer: resolved.** The old DAKboard Pi has been retired
+   and replaced by `sake.local`, which runs no YMCA jobs (checked
+   2026-11-29). `mead` is the only device in the pipeline.
+   `lane_schedule.json` and the Sheet are no longer updated; they can be
+   deleted whenever convenient.
 6. Keep `parse_schedule.py`/`pdf_source.py` logic in the repo
    unmaintained afterward, purely as documentation of the color-legend →
    category mapping. Don't repair its known defects (stale trailing page,
    opening-block row misalignment — see git history / prior memory notes
    for details).
 
-## High priority
+## Cutover leftovers (optional)
 
-### Google Sheets output
-**Problem:** Claude on iOS can access Google Drive but cannot read `.json`
-files — it sees the file but cannot parse its contents.  
-**Solution:** Add a second upload step in `fetch_and_parse.py` that writes the
-parsed lane data into a Google Sheet. Claude iOS can read Sheets natively via
-the Drive connector.
-
-**Sheet layout (matrix/pivot style):**
-- The Sheet lives in the same Drive folder as `lane_schedule.json`.
-- **Row 1** (header): column A=Date, then one column per 15-minute timeslot
-  containing the slot's **start time** (e.g. 6:00, 6:15, …).
-- **Row 2** (sub-header): A blank, then the **end time** of each slot
-  (e.g. 6:15, 6:30, …). By design, B2=C1, C2=D1, etc. — adjacent cells share
-  the same value, making it easy to read "column B = 6:00–6:15" at a glance.
-- **Data rows** (row 3 onward): one row per date, ordered chronologically.
-  Each timeslot cell contains the number of open swim lanes for that slot.
-  `0` means either pool closed or no lanes available — no distinction is made.
-- **Date column (A):** written as ISO `2026-06-23` so scripts can treat it as
-  a native date; the column format is set to display as "Tuesday, June 23, 2026"
-  for human readability.
-- **Week separators:** a thicker/bolder bottom border is applied after each
-  Sunday row, visually grouping Mon–Sun weeks.
-- **Upsert behaviour:** running the script on a date that already has a row
-  updates it in place rather than appending a duplicate.
-
-**Implementation notes:**
-- Requires enabling the Google Sheets API in the same GCP project and granting
-  the service account Editor access to the target Sheet.
-- The service account already has Drive access; Sheets API is a separate enable.
-- Sheet ID can be stored in `config.json` alongside the Drive folder ID.
-
-### Local Mac development workflow
-**Problem:** Iterating on parser changes currently requires deploying to the Pi
-to test, which is slow.  
-**Solution:** Install the Python venv locally on the Mac and run
-`parse_schedule.py` directly against a PDF in `examples/`. Once changes are
-validated locally, deploy with `/pi-deploy`.  
-**Setup steps (one-time):**
-```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-```
-Then test against a real PDF:
-```bash
-python3 scripts/parse_schedule.py examples/Natatorium-Schedule*.pdf
-```
+- **Delete the legacy Drive outputs.** Nothing writes or reads the old
+  Sheet (`GSHEET_ID` `1HgSRLKE…`) or `lane_schedule.json` any more; they
+  can be removed whenever convenient.
+- **Prune dead legacy scripts.** `fetch_and_parse.py` and
+  `update_sheet.py` no longer run anywhere. Keep `parse_schedule.py` as
+  documentation (see checklist step 6).
 
 ## Medium priority
 
-### Conflict checker + Prowl notifications
-Wire up `check_swim_conflicts.py` to run after the daily cron parse and push a
-Prowl notification on days where planned swim windows have fewer than N open
-lanes. Prowl is already in use for the ESP32/garage project — same API pattern.
+### Conflict checker + Prowl notifications (port to GXP data)
+`check_swim_conflicts.py` and `query_lanes.py` still read the legacy
+`lane_schedule.json`, which is no longer updated, so both need porting
+before this is useful.
+- **Data source:** use the GXP pipeline's own per-date data rather than
+  scraping the rendered Doc text: `cache/gxp_last_good_days.json` on
+  `mead`, with `gxp_render.day_intervals()` turning a day's entries into
+  free-lane intervals. Run it as a final step of `gxp_publish.py` (or a
+  separate cron right after it), so it sees fresh data.
+- **Respect the pipeline's data-quality states.** Don't alert on (or
+  silently trust) days that are `[CLOSED]`, `[STALE]` or provisional;
+  closed days should suppress alerts, and stale ones should be flagged
+  as such.
+- **Notify:** push a Prowl notification for days where planned swim
+  windows have fewer than N open lanes. Prowl is already in use for the
+  ESP32/garage project, so it's the same API pattern.
 
 ### Calendar feed integration
-Feed an Apple Calendar `.ics` URL into `check_swim_conflicts.py` so it checks
-actual scheduled swim sessions rather than hardcoded time windows.  
-Apple Calendar → right-click calendar → Share Calendar → Public Calendar
-gives a `webcal://` URL; replace `webcal://` with `https://` for the script.
-
-### Parser calibration verification script
-A small script that, given a PDF and a handful of manually-verified
-(date, time, expected-lane-count) tuples, confirms the parser output matches.
-Useful for quickly catching regressions when the YMCA changes their PDF format.
+Builds on the conflict checker. Feed an Apple Calendar `.ics` URL into it
+so it checks actual scheduled swim sessions rather than hardcoded time
+windows. In Apple Calendar, right-click the calendar → Share Calendar →
+Public Calendar to get a `webcal://` URL, then replace `webcal://` with
+`https://` for the script.
 
 ## Low priority / ideas
 
-- **Web UI:** A simple local HTML page (or Shortcuts widget) that reads
-  `lane_schedule.json` and shows a color-coded week view — easier than querying
-  via CLI for day-to-day use.
-- **Trend tracking:** Append historical JSON snapshots so lane availability
-  patterns can be analyzed over time (e.g. "Tuesday evenings are consistently
-  crowded during school year").
-- **Multi-pool support:** The YMCA has a family pool alongside the lap pool;
-  the parser already captures family pool cells but `query_lanes.py` filters
-  them out — could expose them as an option.
+These were originally written against `lane_schedule.json`; any of them
+would now be built on the GXP cache instead.
+
+- **Web UI / widget:** a color-coded week view of open lanes (the Doc
+  covers day-to-day reading, so only worth it if a glanceable view is
+  wanted).
+- **Trend tracking:** keep historical snapshots of per-day free-lane
+  intervals so patterns can be analyzed over time (e.g. "Tuesday evenings
+  are consistently crowded during the school year").
+- **Family pool:** expose family-pool availability as an option, if GXP
+  publishes those bookings.
+
+## Done / obsolete (removed from the backlog 2026-11-29)
+
+- *Google Sheets output*: built, then retired with the PDF pipeline.
+- *Local Mac development workflow*: the local venv is set up.
+- *Parser calibration verification script*: superseded for GXP by
+  `tests/test_gxp_golden.py` (local only).
